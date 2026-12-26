@@ -138,23 +138,24 @@ def build_admin_router(
             await callback.answer("Некорректные данные.")
             return
 
-        action = parts[1]
+        approve = parts[1] == "approve"
         try:
             target_uid = int(parts[2])
         except ValueError:
             await callback.answer("Некорректный ID.")
             return
 
-        username, full_name = await db.get_request_profile(target_uid)
-        label = _format_user_label(target_uid, username, full_name)
+        applied, username, full_name = await db.decide_request(
+            user_id=target_uid,
+            approve=approve,
+            added_by=settings.owner_user_id,
+        )
+        if not applied:
+            await callback.answer("Заявка уже обработана.")
+            return
 
-        if action == "approve":
-            await db.allow_user(
-                user_id=target_uid,
-                username=username,
-                full_name=full_name,
-                added_by=settings.owner_user_id,
-            )
+        label = _format_user_label(target_uid, username, full_name)
+        if approve:
             if callback.message is not None:
                 await callback.message.edit_text(f"✅ Одобрено: {label}")
             await callback.answer("Доступ открыт.")
@@ -169,10 +170,33 @@ def build_admin_router(
             except Exception as exc:
                 logger.warning("Could not notify approved user %s: %s", target_uid, exc)
         else:
-            await db.set_request_status(target_uid, "rejected")
             if callback.message is not None:
                 await callback.message.edit_text(f"❌ Отклонено: {label}")
             await callback.answer("Отклонено.")
+
+    @router.message(F.video & F.caption.startswith("/setreport"))
+    async def cmd_setreport_with_video(message: Message) -> None:
+        if not _is_owner(message.from_user.id if message.from_user else None):
+            return
+        if message.video is None:
+            return
+        await db.set_setting("report_file_id", message.video.file_id)
+        await db.delete_setting("report_file_sig")
+        await message.answer("✅ Видео для /report сохранено. Проверь командой /report")
+
+    @router.message(Command("setreport"))
+    async def cmd_setreport_reply(message: Message) -> None:
+        if not _is_owner(message.from_user.id if message.from_user else None):
+            return
+        reply_video = message.reply_to_message.video if message.reply_to_message else None
+        if reply_video is None:
+            await message.answer(
+                "Отправь видео с подписью /setreport или ответь /setreport на нужное видео."
+            )
+            return
+        await db.set_setting("report_file_id", reply_video.file_id)
+        await db.delete_setting("report_file_sig")
+        await message.answer("✅ Видео для /report сохранено. Проверь командой /report")
 
     @router.message(Command("users"))
     async def cmd_users(message: Message) -> None:
@@ -229,11 +253,15 @@ def build_admin_router(
         disk = shutil.disk_usage(settings.data_dir if settings.data_dir.exists() else "/")
         free_gb = disk.free / (1024**3)
         total_gb = disk.total / (1024**3)
+        report_ready = bool(await db.get_setting("report_file_id")) or (
+            settings.data_dir / "report_video.mp4"
+        ).is_file()
         lines = [
             "Статус бота:",
             f"• Очередь: активных {queue.active_count}, ждут {queue.waiting_count}",
             f"• Диск: свободно {free_gb:.2f} / {total_gb:.2f} ГБ",
             f"• Cookies: {', '.join(cookie_files) if cookie_files else 'нет'}",
+            f"• /report видео: {'задано' if report_ready else 'не задано'}",
             f"• yt-dlp: {versions.get('yt-dlp', '?')}",
             f"• gallery-dl: {versions.get('gallery-dl', '?')}",
             f"• deno: {versions.get('deno', '?')}",

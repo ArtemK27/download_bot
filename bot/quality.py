@@ -9,6 +9,7 @@ from bot.config import MIB, Settings
 from bot.parser import TimeRange, format_seconds
 
 STANDARD_TIERS: tuple[int, ...] = (360, 480, 720, 1080)
+VIDEO_CONTAINER_EXTS: frozenset[str] = frozenset({"mp4", "mov", "webm", "mkv", "m4v"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -16,8 +17,8 @@ class RawFormat:
     format_id: str
     height: int | None
     width: int | None
-    vcodec: str
-    acodec: str
+    vcodec: str  # "none" = explicitly no video; "" = unknown
+    acodec: str  # "none" = explicitly no audio; "" = unknown
     ext: str
     filesize: int | None
     filesize_approx: int | None
@@ -27,11 +28,20 @@ class RawFormat:
 
     @property
     def has_video(self) -> bool:
-        return self.vcodec not in ("", "none")
+        if self.vcodec == "none":
+            return False
+        if self.vcodec not in ("", "unknown"):
+            return True
+        return bool(self.height or self.width or self.ext in VIDEO_CONTAINER_EXTS)
 
     @property
     def has_audio(self) -> bool:
-        return self.acodec not in ("", "none")
+        if self.acodec == "none":
+            return False
+        if self.acodec not in ("", "unknown"):
+            return True
+        # Unknown acodec on a video container (common on Instagram Reels): treat as muxed
+        return self.ext in VIDEO_CONTAINER_EXTS and self.has_video
 
     @property
     def is_h264(self) -> bool:
@@ -60,6 +70,7 @@ class QualityCandidate:
     estimated_bytes: int | None
     needs_transcode: bool
     is_progressive: bool
+    target_max_height: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,6 +78,13 @@ class SelectionResult:
     chosen: QualityCandidate | None
     alternatives: list[QualityCandidate]
     error_message: str | None = None
+
+
+def _norm_codec(val: Any) -> str:
+    if val is None:
+        return ""
+    s = str(val).strip().lower()
+    return "" if s == "unknown" else s
 
 
 def parse_raw_formats(info: dict[str, Any]) -> list[RawFormat]:
@@ -83,8 +101,8 @@ def parse_raw_formats(info: dict[str, Any]) -> list[RawFormat]:
                 format_id=fmt_id,
                 height=_opt_int(item.get("height")),
                 width=_opt_int(item.get("width")),
-                vcodec=str(item.get("vcodec") or "none").lower(),
-                acodec=str(item.get("acodec") or "none").lower(),
+                vcodec=_norm_codec(item.get("vcodec")),
+                acodec=_norm_codec(item.get("acodec")),
                 ext=ext,
                 filesize=_opt_int(item.get("filesize")),
                 filesize_approx=_opt_int(item.get("filesize_approx")),
@@ -144,7 +162,7 @@ def estimate_format_bytes(
         return None
 
     if is_trimmed and duration_sec and duration_sec > 0 and effective_duration_sec:
-        ratio = min(1.0, max(0.01, effective_duration_sec / duration_sec))
+        ratio = min(1.0, max(1e-4, effective_duration_sec / duration_sec))
         return int(base_bytes * ratio * 1.15)
     return int(base_bytes)
 
@@ -156,7 +174,6 @@ def _pick_best_audio(formats: list[RawFormat]) -> RawFormat | None:
 
     def sort_key(f: RawFormat) -> tuple[int, int, float]:
         is_m4a = 1 if (f.is_aac or f.ext == "m4a") else 0
-        # Prefer around 128 kbps AAC for compact size; avoid bloated 256+ kbps when 128 exists
         tbr = f.tbr or 128.0
         reasonable_tbr = 1 if tbr <= 160.0 else 0
         return (is_m4a, reasonable_tbr, tbr)
@@ -177,7 +194,7 @@ def build_tier_candidates(
         else None
     )
 
-    by_tier: dict[int, list[tuple[tuple[int, int, int, int], QualityCandidate]]] = {}
+    by_tier: dict[int, list[tuple[tuple[int, int, int, int, int, int], QualityCandidate]]] = {}
 
     for fmt in formats:
         if not fmt.has_video:
@@ -185,7 +202,6 @@ def build_tier_candidates(
         canon_h = fmt.canonical_height
         if canon_h is None:
             continue
-        # Skip > 1080p streams (2K/4K) to protect 1-vCPU/1-GB VPS
         if canon_h > 1120:
             continue
 
@@ -195,8 +211,14 @@ def build_tier_candidates(
         if fmt.has_audio:
             format_spec = fmt.format_id
             est_bytes = vid_bytes
-            needs_transcode = not (fmt.is_h264 and fmt.is_aac)
+            # Unknown codecs on mp4 are verified by ffprobe; don't force re-encode blindly
+            known_video = fmt.vcodec not in ("", "unknown")
+            known_audio = fmt.acodec not in ("", "unknown")
+            needs_transcode = (known_video and not fmt.is_h264) or (
+                known_audio and not fmt.is_aac
+            )
             is_progressive = True
+            has_audio_track = True
         elif best_audio is not None:
             format_spec = f"{fmt.format_id}+{best_audio.format_id}"
             if vid_bytes is not None and audio_bytes is not None:
@@ -205,13 +227,17 @@ def build_tier_candidates(
                 est_bytes = int(vid_bytes * 1.12)
             else:
                 est_bytes = None
-            needs_transcode = not (fmt.is_h264 and best_audio.is_aac)
+            known_video = fmt.vcodec not in ("", "unknown")
+            needs_transcode = (known_video and not fmt.is_h264) or not best_audio.is_aac
             is_progressive = False
+            has_audio_track = True
         else:
             format_spec = fmt.format_id
             est_bytes = vid_bytes
-            needs_transcode = not fmt.is_h264
+            known_video = fmt.vcodec not in ("", "unknown")
+            needs_transcode = known_video and not fmt.is_h264
             is_progressive = True
+            has_audio_track = False
 
         candidate = QualityCandidate(
             height=tier,
@@ -221,10 +247,13 @@ def build_tier_candidates(
             is_progressive=is_progressive,
         )
 
-        # Rank: H.264/no-transcode first, mp4 ext preferred, prefer smaller known size within tier
+        # Rank: audio present -> no-transcode -> higher real resolution within tier
+        # -> progressive MP4 (skips merge) -> known size -> smaller size
         rank = (
+            0 if has_audio_track else 1,
             0 if not needs_transcode else 1,
-            0 if fmt.ext == "mp4" else 1,
+            -canon_h,
+            0 if (is_progressive and fmt.ext == "mp4") else 1,
             0 if est_bytes is not None else 1,
             est_bytes if est_bytes is not None else 10**12,
         )
@@ -248,8 +277,9 @@ def _build_alternatives(
     settings: Settings,
 ) -> list[QualityCandidate]:
     alts: list[QualityCandidate] = []
+    chosen_h = chosen.target_max_height or chosen.height
     for height in (1080, 720, 480, 360):
-        if height == chosen.height or height not in tiers:
+        if height == chosen_h or height not in tiers:
             continue
         cand = tiers[height]
         if height == 1080:
@@ -263,8 +293,7 @@ def _build_alternatives(
         else:
             if not _fits(cand, settings.hard_max_bytes):
                 continue
-            # Keep button row clean: only offer 360p if 480p isn't already offered
-            if height == 360 and (480 in tiers or chosen.height == 480):
+            if height == 360 and (480 in tiers or chosen_h == 480):
                 continue
         alts.append(cand)
         if len(alts) >= 3:
@@ -350,42 +379,77 @@ def select_quality(
             limit_bytes = settings.hard_max_bytes
             limit_mb = settings.hard_max_mb
 
-        # Exact tier or nearest lower tier
         eligible_heights = [h for h in sorted(tiers, reverse=True) if h <= requested_height]
-        if not eligible_heights:
-            eligible_heights = [min(tiers)]
+        if eligible_heights:
+            cand = tiers[eligible_heights[0]]
+            if not _fits(cand, limit_bytes):
+                est_mb = (cand.estimated_bytes or 0) / MIB
+                return SelectionResult(
+                    chosen=None,
+                    alternatives=[],
+                    error_message=(
+                        f"В {cand.height}p видео весит ~{est_mb:.1f} МБ — "
+                        f"это больше лимита {limit_mb:g} МБ."
+                    ),
+                )
+            alts = _build_alternatives(cand, tiers, effective_duration, settings)
+            return SelectionResult(chosen=cand, alternatives=alts)
 
-        cand = tiers[eligible_heights[0]]
-        if not _fits(cand, limit_bytes):
-            est_mb = (cand.estimated_bytes or 0) / MIB
-            return SelectionResult(
-                chosen=None,
-                alternatives=[],
-                error_message=(
-                    f"В {cand.height}p видео весит ~{est_mb:.1f} МБ — "
-                    f"это больше лимита {limit_mb:g} МБ."
-                ),
-            )
+        # Only higher tiers exist (e.g. single 1080p stream when user asked for 480p) -> downscale
+        smallest = tiers[min(tiers)]
+        cand = QualityCandidate(
+            height=requested_height,
+            format_spec=smallest.format_spec,
+            estimated_bytes=smallest.estimated_bytes,
+            needs_transcode=True,
+            is_progressive=smallest.is_progressive,
+            target_max_height=requested_height,
+        )
         alts = _build_alternatives(cand, tiers, effective_duration, settings)
         return SelectionResult(chosen=cand, alternatives=alts)
 
     # 3. Auto selection: 720p (<= 10 MB) -> 480p (<= 30 MB) -> 360p (<= 30 MB) -> fallback
     chosen: QualityCandidate | None = None
-    if 720 in tiers and _fits(tiers[720], settings.auto_720p_max_bytes):
+    prefer_480_over_unknown_720 = (
+        720 in tiers
+        and tiers[720].estimated_bytes is None
+        and 480 in tiers
+        and effective_duration is not None
+        and effective_duration > 60
+    )
+
+    if 720 in tiers and not prefer_480_over_unknown_720 and _fits(
+        tiers[720], settings.auto_720p_max_bytes
+    ):
         chosen = tiers[720]
     elif 480 in tiers and _fits(tiers[480], settings.hard_max_bytes):
         chosen = tiers[480]
     elif 360 in tiers and _fits(tiers[360], settings.hard_max_bytes):
         chosen = tiers[360]
-    else:
-        # Single-stream platforms (e.g. Instagram/TikTok) may expose only 720p (>10 MB) or 1080p
-        for height in (720, 1080):
-            if height in tiers and _fits(tiers[height], settings.hard_max_bytes):
-                chosen = tiers[height]
-                break
+    elif 720 in tiers and _fits(tiers[720], settings.hard_max_bytes):
+        chosen = tiers[720]
+    elif 1080 in tiers:
+        cand_1080 = tiers[1080]
+        is_compact_single = _fits(cand_1080, settings.auto_720p_max_bytes) or (
+            effective_duration is not None
+            and effective_duration <= settings.manual_1080p_max_duration_sec
+            and _fits(cand_1080, settings.manual_1080p_max_bytes)
+        )
+        if is_compact_single:
+            chosen = cand_1080
+        else:
+            # Heavy single 1080p stream -> downscale to 720p/480p instead of auto-sending 1080p
+            target_h = 480 if (cand_1080.estimated_bytes or 0) > 15 * MIB else 720
+            chosen = QualityCandidate(
+                height=target_h,
+                format_spec=cand_1080.format_spec,
+                estimated_bytes=cand_1080.estimated_bytes,
+                needs_transcode=True,
+                is_progressive=cand_1080.is_progressive,
+                target_max_height=target_h,
+            )
 
     if chosen is None:
-        # Even smallest tier exceeds hard_max_bytes -> pick smallest & transcode down if reasonable
         smallest = tiers[min(tiers)]
         chosen = QualityCandidate(
             height=smallest.height,

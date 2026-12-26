@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from bot.config import MIB, Settings
 from bot.parser import TimeRange
-from bot.quality import RawFormat, select_quality
+from bot.quality import RawFormat, parse_raw_formats, select_quality
 
 
 def _settings() -> Settings:
@@ -73,7 +73,6 @@ def test_auto_picks_720p_when_under_10mb() -> None:
     assert res.chosen.height == 720
     assert res.chosen.format_spec == "136+140"
     assert res.chosen.needs_transcode is False
-    # 1080p button should be offered because duration=25s <= 30s and 15 MB <= 25 MB
     alt_heights = [a.height for a in res.alternatives]
     assert 1080 in alt_heights
     assert 480 in alt_heights
@@ -82,7 +81,7 @@ def test_auto_picks_720p_when_under_10mb() -> None:
 def test_auto_drops_to_480p_when_720p_exceeds_10mb() -> None:
     formats = [
         _fmt("137", 1920, 1080, 22.0),
-        _fmt("136", 1280, 720, 12.0),  # 12 + 1 = 13 MB > 10 MB
+        _fmt("136", 1280, 720, 12.0),
         _fmt("135", 854, 480, 6.5),
         _audio_fmt("140", 1.0),
     ]
@@ -92,7 +91,7 @@ def test_auto_drops_to_480p_when_720p_exceeds_10mb() -> None:
     assert res.chosen.height == 480
     alt_heights = [a.height for a in res.alternatives]
     assert 720 in alt_heights
-    assert 1080 not in alt_heights  # 90s > 30s limit for 1080p
+    assert 1080 not in alt_heights
 
 
 def test_vertical_720x1280_classified_as_720p_not_1080p() -> None:
@@ -165,10 +164,81 @@ def test_long_video_rejected_unless_trimmed() -> None:
     assert trimmed.chosen.height == 720
 
 
-def test_single_stream_instagram_fallback() -> None:
-    formats = [_fmt("ig_only", 1080, 1920, 9.0, acodec="mp4a.40.2")]
-    res = select_quality(formats, duration_sec=22.0, settings=_settings())
+def test_single_stream_instagram_compact_vs_heavy() -> None:
+    # Compact 9 MB short reel passes through directly without transcode
+    compact = [_fmt("ig_only", 1080, 1920, 9.0, acodec="mp4a.40.2")]
+    res = select_quality(compact, duration_sec=22.0, settings=_settings())
     assert res.error_message is None
     assert res.chosen is not None
     assert res.chosen.format_spec == "ig_only"
     assert res.chosen.needs_transcode is False
+
+    # Heavy 27 MB 90s single 1080p stream gets downscaled instead of auto-sending 1080p
+    heavy = [_fmt("ig_heavy", 1080, 1920, 27.0, acodec="mp4a.40.2")]
+    res_heavy = select_quality(heavy, duration_sec=90.0, settings=_settings())
+    assert res_heavy.chosen is not None
+    assert res_heavy.chosen.needs_transcode is True
+    assert res_heavy.chosen.target_max_height == 480
+
+
+def test_manual_480p_on_1080p_only_sets_downscale_target() -> None:
+    formats = [_fmt("only_1080", 1080, 1920, 20.0, acodec="mp4a.40.2")]
+    res = select_quality(formats, duration_sec=60.0, settings=_settings(), requested_height=480)
+    assert res.chosen is not None
+    assert res.chosen.height == 480
+    assert res.chosen.target_max_height == 480
+    assert res.chosen.needs_transcode is True
+
+
+def test_360p_beats_144p_and_240p_within_tier() -> None:
+    formats = [
+        _fmt("144", 256, 144, 1.0),
+        _fmt("240", 426, 240, 2.0),
+        _fmt("360", 640, 360, 4.0),
+        _audio_fmt("140", 1.0),
+    ]
+    res = select_quality(formats, duration_sec=120.0, settings=_settings())
+    assert res.chosen is not None
+    assert res.chosen.format_spec == "360+140"
+
+
+def test_instagram_unknown_vcodec_is_accepted() -> None:
+    info = {
+        "formats": [
+            {
+                "format_id": "ig_mp4",
+                "width": 720,
+                "height": 1280,
+                "ext": "mp4",
+                "vcodec": None,
+                "acodec": None,
+                "filesize": int(5.0 * MIB),
+            }
+        ]
+    }
+    raw = parse_raw_formats(info)
+    res = select_quality(raw, duration_sec=15.0, settings=_settings())
+    assert res.error_message is None
+    assert res.chosen is not None
+    assert res.chosen.format_spec == "ig_mp4"
+
+
+def test_audio_stream_beats_mute_video_stream() -> None:
+    formats = [
+        _fmt("mute_360", 640, 360, 4.0, acodec="none"),
+        _fmt("muxed_360", 640, 360, 6.0, acodec="mp4a.40.2"),
+    ]
+    res = select_quality(formats, duration_sec=50.0, settings=_settings())
+    assert res.chosen is not None
+    assert res.chosen.format_spec == "muxed_360"
+
+
+def test_short_trim_from_1h_video_not_clamped_at_0_01() -> None:
+    formats = [_fmt("720", 1280, 720, 1200.0), _audio_fmt("140", 60.0)]
+    res = select_quality(
+        formats, duration_sec=3600.0, settings=_settings(), trim=TimeRange(100.0, 105.0)
+    )
+    assert res.chosen is not None
+    assert res.chosen.height == 720
+    assert res.chosen.estimated_bytes is not None
+    assert res.chosen.estimated_bytes < 5 * MIB

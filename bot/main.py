@@ -8,6 +8,7 @@ import logging
 from pathlib import Path
 
 from aiogram import Bot, Dispatcher
+from aiogram.types import BotCommand
 
 from bot.access import PrivateAccessMiddleware, build_admin_router
 from bot.config import Settings, load_settings
@@ -68,6 +69,16 @@ async def run() -> None:
 
     dp.include_router(build_admin_router(settings, db, cookies, queue))
     dp.include_router(build_download_router(settings, db, downloader, queue))
+
+    try:
+        await bot.set_my_commands(
+            [
+                BotCommand(command="start", description="Справка"),
+                BotCommand(command="report", description="Отправить жалобу"),
+            ]
+        )
+    except Exception as exc:
+        logger.warning("Could not set bot commands: %s", exc)
 
     maint_task = asyncio.create_task(_maintenance_loop(db, settings))
     logger.info("Starting bdownload_bot polling (owner=%s)", settings.owner_user_id)

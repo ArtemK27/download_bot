@@ -1,4 +1,4 @@
-"""Lightweight async SQLite storage for access control and ephemeral link tokens."""
+"""Lightweight async SQLite storage for access control, settings, and ephemeral link tokens."""
 
 from __future__ import annotations
 
@@ -58,6 +58,11 @@ CREATE TABLE IF NOT EXISTS link_tokens (
     created_at INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS bot_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_link_tokens_created_at ON link_tokens(created_at);
 """
 
@@ -93,22 +98,69 @@ class BotDatabase:
             raise RuntimeError("BotDatabase.init() must be called before use")
         return self._conn
 
+    async def get_setting(self, key: str) -> str | None:
+        async with self._db.execute(
+            "SELECT value FROM bot_settings WHERE key = ?", (key,)
+        ) as cur:
+            row = await cur.fetchone()
+        return str(row["value"]) if row is not None else None
+
+    async def set_setting(self, key: str, value: str) -> None:
+        async with self._write_lock:
+            await self._db.execute(
+                """
+                INSERT INTO bot_settings (key, value) VALUES (?, ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """,
+                (key, value),
+            )
+            await self._db.commit()
+
+    async def delete_setting(self, key: str) -> None:
+        async with self._write_lock:
+            await self._db.execute("DELETE FROM bot_settings WHERE key = ?", (key,))
+            await self._db.commit()
+
     async def ensure_initial_users(
         self,
         owner_id: int,
         allowed_ids: tuple[int, ...] = (),
     ) -> None:
         now = _now_iso()
-        initial_ids = [owner_id, *(uid for uid in allowed_ids if uid != owner_id)]
         async with self._write_lock:
-            for uid in initial_ids:
+            # Always ensure owner is present
+            await self._db.execute(
+                """
+                INSERT INTO allowed_users (user_id, username, full_name, added_at, added_by)
+                VALUES (?, NULL, NULL, ?, ?)
+                ON CONFLICT(user_id) DO NOTHING
+                """,
+                (owner_id, now, owner_id),
+            )
+
+            # Seed ALLOWED_USER_IDS from env only once so explicit /revoke persists across restarts
+            async with self._db.execute(
+                "SELECT value FROM bot_settings WHERE key = 'initial_allowed_seeded'"
+            ) as cur:
+                seeded = (await cur.fetchone()) is not None
+
+            if not seeded:
+                for uid in allowed_ids:
+                    if uid == owner_id:
+                        continue
+                    await self._db.execute(
+                        """
+                        INSERT INTO allowed_users (user_id, username, full_name, added_at, added_by)
+                        VALUES (?, NULL, NULL, ?, ?)
+                        ON CONFLICT(user_id) DO NOTHING
+                        """,
+                        (uid, now, owner_id),
+                    )
                 await self._db.execute(
                     """
-                    INSERT INTO allowed_users (user_id, username, full_name, added_at, added_by)
-                    VALUES (?, NULL, NULL, ?, ?)
-                    ON CONFLICT(user_id) DO NOTHING
-                    """,
-                    (uid, now, owner_id),
+                    INSERT INTO bot_settings (key, value) VALUES ('initial_allowed_seeded', '1')
+                    ON CONFLICT(key) DO UPDATE SET value = '1'
+                    """
                 )
             await self._db.commit()
 
@@ -217,6 +269,53 @@ class BotDatabase:
             )
             await self._db.commit()
             return "pending", True
+
+    async def decide_request(
+        self,
+        user_id: int,
+        approve: bool,
+        added_by: int,
+    ) -> tuple[bool, str | None, str | None]:
+        """Atomically approve or reject a pending request."""
+        now_iso = _now_iso()
+        now_ts = int(time.time())
+        new_status = "approved" if approve else "rejected"
+        async with self._write_lock:
+            async with self._db.execute(
+                "SELECT username, full_name, status FROM access_requests WHERE user_id = ?",
+                (user_id,),
+            ) as cur:
+                row = await cur.fetchone()
+            if row is None or str(row["status"]) != "pending":
+                return False, None, None
+
+            username = row["username"]
+            full_name = row["full_name"]
+            cur = await self._db.execute(
+                """
+                UPDATE access_requests
+                SET status = ?, decided_at = ?
+                WHERE user_id = ? AND status = 'pending'
+                """,
+                (new_status, now_ts, user_id),
+            )
+            if cur.rowcount == 0:
+                await self._db.commit()
+                return False, None, None
+
+            if approve:
+                await self._db.execute(
+                    """
+                    INSERT INTO allowed_users (user_id, username, full_name, added_at, added_by)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(user_id) DO UPDATE SET
+                        username = COALESCE(excluded.username, allowed_users.username),
+                        full_name = COALESCE(excluded.full_name, allowed_users.full_name)
+                    """,
+                    (user_id, username, full_name, now_iso, added_by),
+                )
+            await self._db.commit()
+            return True, username, full_name
 
     async def set_request_status(self, user_id: int, status: str) -> None:
         now_ts = int(time.time())

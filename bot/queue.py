@@ -55,23 +55,18 @@ class JobQueue:
         if self._sem.locked():
             self._waiting += 1
             position = self._waiting
-            if on_queued is not None:
-                await on_queued(position)
             try:
-                async with self._sem:
-                    self._waiting = max(0, self._waiting - 1)
-                    self._active += 1
-                    try:
-                        yield
-                    finally:
-                        self._active = max(0, self._active - 1)
-            except BaseException:
+                if on_queued is not None:
+                    await on_queued(position)
+                await self._sem.acquire()
+            finally:
                 self._waiting = max(0, self._waiting - 1)
-                raise
         else:
-            async with self._sem:
-                self._active += 1
-                try:
-                    yield
-                finally:
-                    self._active = max(0, self._active - 1)
+            await self._sem.acquire()
+
+        self._active += 1
+        try:
+            yield
+        finally:
+            self._active = max(0, self._active - 1)
+            self._sem.release()

@@ -1,8 +1,9 @@
-"""Telegram private-chat handlers for media downloads and quality callbacks."""
+"""Telegram private-chat handlers for media downloads, /report, and quality callbacks."""
 
 from __future__ import annotations
 
 import logging
+import time
 from pathlib import Path
 
 from aiogram import Bot, F, Router
@@ -18,10 +19,12 @@ from aiogram.types import (
     Message,
 )
 
+from bot.captions import build_carousel_caption, build_video_caption
 from bot.config import MIB, Settings
 from bot.db import BotDatabase
 from bot.downloader import (
     AudioResult,
+    CarouselItem,
     CarouselResult,
     Downloader,
     DownloadError,
@@ -33,8 +36,11 @@ from bot.queue import JobQueue
 
 logger = logging.getLogger(__name__)
 
+REPORT_CAPTION = "Спасибо, нам очень важно ваше мнение! Вот ответ от нашего представителя:"
+
 HELP_TEXT = (
-    "Скинь ссылку на видео, Shorts, Reels, TikTok или фотокарусель — я сразу скачаю и пришлю.\n\n"
+    "Скинь ссылку на видео, Shorts, Reels, TikTok или фотокарусель — я сразу скачаю и пришлю "
+    "вместе с описанием.\n\n"
     "Как выбирается качество:\n"
     "• По умолчанию: 720p (если до 10 МБ), иначе 480p (до 30 МБ)\n"
     "• 1080p: по кнопке под видео или припиской 1080 (для роликов до 30 сек и 25 МБ)\n"
@@ -42,7 +48,9 @@ HELP_TEXT = (
     "Модификаторы рядом со ссылкой (можно сочетать):\n"
     "• <code>ссылка 3-10</code> или <code>ссылка 1:05-1:20</code> — вырезать фрагмент\n"
     "• <code>ссылка 720</code> / <code>480</code> / <code>1080</code> — конкретное качество\n"
-    "• <code>ссылка mp3</code> — только аудио"
+    "• <code>ссылка mp3</code> — только аудио\n\n"
+    "Кнопки под видео позволяют перекачать ролик в другом качестве или вытащить MP3.\n"
+    "Команда /report — отправить жалобу представителю."
 )
 
 
@@ -62,20 +70,27 @@ async def _safe_delete(message: Message) -> None:
         pass
 
 
+def chunk_carousel_items(items: list[CarouselItem], max_size: int = 10) -> list[list[CarouselItem]]:
+    """Split carousel items into Telegram-safe chunks of up to 10 items."""
+    return [items[i : i + max_size] for i in range(0, len(items), max_size)]
+
+
 def _build_video_keyboard(
     token: str,
+    chosen_height: int,
     alternatives: list[QualityCandidate],
 ) -> InlineKeyboardMarkup:
     row: list[InlineKeyboardButton] = []
     for cand in alternatives:
-        size_part = f" ~{cand.estimated_bytes / MIB:.0f}МБ" if cand.estimated_bytes else ""
+        arrow = "⬆️" if cand.height > chosen_height else "⬇️"
+        size_part = f" (~{cand.estimated_bytes / MIB:.0f} МБ)" if cand.estimated_bytes else ""
         row.append(
             InlineKeyboardButton(
-                text=f"🎬 {cand.height}p{size_part}",
+                text=f"{arrow} {cand.height}p{size_part}",
                 callback_data=f"dl:{token}:{cand.height}",
             )
         )
-    row.append(InlineKeyboardButton(text="🎵 MP3", callback_data=f"dl:{token}:mp3"))
+    row.append(InlineKeyboardButton(text="🎵 Только MP3", callback_data=f"dl:{token}:mp3"))
     return InlineKeyboardMarkup(inline_keyboard=[row])
 
 
@@ -91,6 +106,84 @@ def build_download_router(
     async def cmd_help(message: Message) -> None:
         await message.answer(HELP_TEXT, parse_mode="HTML")
 
+    @router.message(Command("report"))
+    async def cmd_report(message: Message, bot: Bot) -> None:
+        user_id = message.from_user.id if message.from_user else 0
+        report_file = settings.data_dir / "report_video.mp4"
+
+        if report_file.is_file() and report_file.stat().st_size > 0:
+            st = report_file.stat()
+            sig = f"{st.st_mtime_ns}:{st.st_size}"
+            cached_sig = await db.get_setting("report_file_sig")
+            cached_id = await db.get_setting("report_file_id")
+            if cached_sig == sig and cached_id:
+                try:
+                    await bot.send_video(
+                        chat_id=message.chat.id,
+                        video=cached_id,
+                        caption=REPORT_CAPTION,
+                    )
+                    return
+                except Exception:
+                    pass
+            sent = await bot.send_video(
+                chat_id=message.chat.id,
+                video=FSInputFile(report_file),
+                caption=REPORT_CAPTION,
+                supports_streaming=True,
+            )
+            if sent.video is not None:
+                await db.set_setting("report_file_id", sent.video.file_id)
+                await db.set_setting("report_file_sig", sig)
+            return
+
+        saved_id = await db.get_setting("report_file_id")
+        if saved_id:
+            await bot.send_video(
+                chat_id=message.chat.id,
+                video=saved_id,
+                caption=REPORT_CAPTION,
+            )
+            return
+
+        if user_id == settings.owner_user_id:
+            await message.answer(
+                "Видео для /report ещё не задано.\n"
+                "Отправь мне видео с подписью /setreport (или ответь /setreport на видео), "
+                "либо положи файл data/report_video.mp4 на сервер."
+            )
+        else:
+            await message.answer(
+                "Спасибо, нам очень важно ваше мнение! Представитель временно отошёл."
+            )
+
+    async def _send_single_carousel_item(
+        bot: Bot,
+        chat_id: int,
+        item: CarouselItem,
+        caption: str | None,
+    ) -> None:
+        if item.kind == "photo":
+            await bot.send_photo(
+                chat_id=chat_id,
+                photo=FSInputFile(item.path),
+                caption=caption,
+                parse_mode="HTML" if caption else None,
+            )
+        else:
+            thumb = FSInputFile(item.thumb_path) if item.thumb_path else None
+            await bot.send_video(
+                chat_id=chat_id,
+                video=FSInputFile(item.path),
+                width=item.meta.width if item.meta else None,
+                height=item.meta.height if item.meta else None,
+                duration=int(round(item.meta.duration)) if item.meta else None,
+                thumbnail=thumb,
+                caption=caption,
+                parse_mode="HTML" if caption else None,
+                supports_streaming=True,
+            )
+
     async def _send_result(
         bot: Bot,
         chat_id: int,
@@ -100,6 +193,7 @@ def build_download_router(
         status_msg: Message,
     ) -> None:
         await _safe_edit(status_msg, "⬆️ Отправляю...")
+        t_up = time.perf_counter()
 
         if isinstance(result, VideoResult):
             token = await db.create_link_token(
@@ -108,8 +202,16 @@ def build_download_router(
                 trim_start=request.trim.start if request.trim else None,
                 trim_end=request.trim.end if request.trim else None,
             )
-            kb = _build_video_keyboard(token, result.alternatives)
+            kb = _build_video_keyboard(token, result.chosen_height, result.alternatives)
             thumb = FSInputFile(result.thumb_path) if result.thumb_path else None
+            caption = build_video_caption(
+                title=result.title,
+                description=result.description,
+                url=result.resolved_url or request.url,
+                chosen_height=result.chosen_height,
+                size_bytes=result.meta.size_bytes,
+                trim=request.trim,
+            )
             await bot.send_video(
                 chat_id=chat_id,
                 video=FSInputFile(result.path),
@@ -117,8 +219,13 @@ def build_download_router(
                 height=result.meta.height or None,
                 duration=int(round(result.meta.duration)) or None,
                 thumbnail=thumb,
+                caption=caption,
+                parse_mode="HTML",
                 supports_streaming=True,
                 reply_markup=kb,
+            )
+            logger.info(
+                "telegram_upload_ms=%d kind=video", int((time.perf_counter() - t_up) * 1000)
             )
             return
 
@@ -130,45 +237,51 @@ def build_download_router(
                 title=result.title,
                 performer=result.performer,
             )
+            logger.info(
+                "telegram_upload_ms=%d kind=audio", int((time.perf_counter() - t_up) * 1000)
+            )
             return
 
-        # CarouselResult: send in chunks of 10 (Telegram album limit)
-        items = result.items
-        if len(items) == 1:
-            only = items[0]
-            if only.kind == "photo":
-                await bot.send_photo(chat_id=chat_id, photo=FSInputFile(only.path))
-            else:
-                thumb = FSInputFile(only.thumb_path) if only.thumb_path else None
-                await bot.send_video(
-                    chat_id=chat_id,
-                    video=FSInputFile(only.path),
-                    width=only.meta.width if only.meta else None,
-                    height=only.meta.height if only.meta else None,
-                    duration=int(round(only.meta.duration)) if only.meta else None,
-                    thumbnail=thumb,
-                    supports_streaming=True,
-                )
-        else:
-            for start in range(0, len(items), 10):
-                chunk = items[start : start + 10]
-                media_group: list[InputMediaPhoto | InputMediaVideo] = []
-                for item in chunk:
-                    if item.kind == "photo":
-                        media_group.append(InputMediaPhoto(media=FSInputFile(item.path)))
-                    else:
-                        thumb = FSInputFile(item.thumb_path) if item.thumb_path else None
-                        media_group.append(
-                            InputMediaVideo(
-                                media=FSInputFile(item.path),
-                                width=item.meta.width if item.meta else None,
-                                height=item.meta.height if item.meta else None,
-                                duration=int(round(item.meta.duration)) if item.meta else None,
-                                thumbnail=thumb,
-                                supports_streaming=True,
-                            )
+        # CarouselResult: send in chunks of 10; any 1-item chunk uses send_photo/send_video
+        caption = build_carousel_caption(
+            title=result.title,
+            description=result.description,
+            url=result.resolved_url or request.url,
+        )
+        chunks = chunk_carousel_items(result.items, max_size=10)
+        for chunk_idx, chunk in enumerate(chunks):
+            chunk_caption = caption if chunk_idx == 0 else None
+            if len(chunk) == 1:
+                await _send_single_carousel_item(bot, chat_id, chunk[0], chunk_caption)
+                continue
+
+            media_group: list[InputMediaPhoto | InputMediaVideo] = []
+            for item_idx, item in enumerate(chunk):
+                item_caption = chunk_caption if item_idx == 0 else None
+                item_pm = "HTML" if item_caption else None
+                if item.kind == "photo":
+                    media_group.append(
+                        InputMediaPhoto(
+                            media=FSInputFile(item.path),
+                            caption=item_caption,
+                            parse_mode=item_pm,
                         )
-                await bot.send_media_group(chat_id=chat_id, media=media_group)
+                    )
+                else:
+                    thumb = FSInputFile(item.thumb_path) if item.thumb_path else None
+                    media_group.append(
+                        InputMediaVideo(
+                            media=FSInputFile(item.path),
+                            width=item.meta.width if item.meta else None,
+                            height=item.meta.height if item.meta else None,
+                            duration=int(round(item.meta.duration)) if item.meta else None,
+                            thumbnail=thumb,
+                            caption=item_caption,
+                            parse_mode=item_pm,
+                            supports_streaming=True,
+                        )
+                    )
+            await bot.send_media_group(chat_id=chat_id, media=media_group)
 
         if result.audio_path is not None and Path(result.audio_path).is_file():
             await bot.send_audio(
@@ -177,6 +290,7 @@ def build_download_router(
                 duration=result.audio_duration or None,
                 title=result.title or "Звук из слайдшоу",
             )
+        logger.info("telegram_upload_ms=%d kind=carousel", int((time.perf_counter() - t_up) * 1000))
 
     async def _process_download(
         bot: Bot,
