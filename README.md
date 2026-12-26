@@ -24,7 +24,7 @@
 ## Стек
 
 - Python 3.13, `aiogram 3`, `aiosqlite` (SQLite WAL), `yt-dlp[default]`, `gallery-dl`, `ffmpeg`, `Deno`, `Pillow`.
-- Docker + GitHub Actions → `ghcr.io/artemk27/bdownload_bot:latest` (с еженедельной пересборкой для свежего `yt-dlp`).
+- Docker + GitHub Actions → `ghcr.io/artemk27/download_bot:latest` (с еженедельной пересборкой для свежего `yt-dlp`).
 
 ## Локальная разработка и тесты
 

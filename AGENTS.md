@@ -3,8 +3,8 @@
 ## 1. Назначение и ограничения VPS
 - Персональный Telegram-бот для быстрого скачивания видео, аудио (MP3) и фотокаруселей (YouTube, Shorts, TikTok, Instagram Reels/Posts, X, Reddit и др.).
 - Целевой VPS (`ak1976.duckdns.org`): **1 vCPU (AMD Ryzen 9 3900), 1 ГБ RAM (+ 512 МБ swap), ~4 ГБ свободного диска**.
-- **Не собирать Docker-образ на VPS.** Сборка и тесты идут в GitHub Actions → `ghcr.io/artemk27/bdownload_bot:latest`. На VPS выполняется только `docker compose pull && docker compose up -d`.
-- **Изоляция:** бот живёт в `/home/docker/bdownload_bot` с лимитами `mem_limit: 384m` и `cpus: "0.75"`. Существующие `/home/docker/balans_v2` и `/home/docker/balans_bot` не трогать.
+- **Не собирать Docker-образ на VPS.** Сборка и тесты идут в GitHub Actions → `ghcr.io/artemk27/download_bot:latest`. На VPS выполняется только `docker compose pull && docker compose up -d`.
+- **Изоляция:** бот живёт в `/home/docker/download_bot` с лимитами `mem_limit: 384m` и `cpus: "0.75"`. Существующие `/home/docker/balans_v2` и `/home/docker/balans_bot` не трогать.
 - **Никакого `tmpfs` в `compose.yaml`** — при 1 ГБ RAM временные файлы должны лежать на диске и удаляться сразу в `finally` (`JobQueue.job_workdir`).
 - **Нулевое кэширование видео:** медиафайлы на диске не хранятся; SQLite (`data/bot.db`, WAL) держит только белый список пользователей, заявки на доступ и короткие `link_tokens` (TTL 24 ч) для кнопок перекачки.
 

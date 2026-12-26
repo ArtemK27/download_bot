@@ -1,9 +1,9 @@
-# Docker Compose stack for bdownload_bot on VPS (/home/docker/bdownload_bot)
+# Docker Compose stack for download_bot on VPS (/home/docker/download_bot)
 # Completely isolated from /home/docker/balans_v2 and /home/docker/balans_bot.
 
 services:
   bdownload-bot:
-    image: ${BDOWNLOAD_IMAGE:-ghcr.io/artemk27/bdownload_bot:latest}
+    image: ${BDOWNLOAD_IMAGE:-ghcr.io/artemk27/download_bot:latest}
     container_name: bdownload_bot
     restart: unless-stopped
     mem_limit: 384m
