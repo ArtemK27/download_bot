@@ -1,12 +1,12 @@
 # Развёртывание и обновление `bdownload_bot` на VPS
 
-Бот работает в изолированном каталоге `/home/docker/download_bot` и не пересекается с `balans_v2` и `balans_bot`.
+Бот работает в изолированном каталоге `/home/aleksey/download_bot` и не пересекается с `balans_v2` и `balans_bot`.
 
 ## 1. Первичная установка на VPS
 
 ```bash
-mkdir -p /home/docker/download_bot/data /home/docker/download_bot/cookies
-cd /home/docker/download_bot
+mkdir -p /home/aleksey/download_bot/data /home/aleksey/download_bot/cookies
+cd /home/aleksey/download_bot
 git clone https://github.com/ArtemK27/download_bot.git .
 cp .env.example .env
 nano .env
@@ -33,7 +33,7 @@ docker compose logs --tail=50 -f
 Образ собирается автоматически в GitHub Actions при каждом `git push` в `main`, по расписанию каждый понедельник в `04:00 UTC` и вручную через кнопку **Run workflow**.
 
 ```bash
-cd /home/docker/download_bot
+cd /home/aleksey/download_bot
 docker compose pull
 docker compose up -d
 docker image prune -f
@@ -41,7 +41,7 @@ docker image prune -f
 
 ## 3. Подключение cookies (опционально)
 
-Если Instagram или YouTube начнёт просить авторизацию с IP сервера, экспортируйте cookies в формате Netscape (`cookies.txt`) и положите файл в `/home/docker/download_bot/cookies/`:
+Если Instagram или YouTube начнёт просить авторизацию с IP сервера, экспортируйте cookies в формате Netscape (`cookies.txt`) и положите файл в `/home/aleksey/download_bot/cookies/`:
 
 - `instagram.txt` — для Instagram
 - `youtube.txt` — для YouTube / Shorts

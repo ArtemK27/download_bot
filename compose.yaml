@@ -1,4 +1,4 @@
-# Docker Compose stack for download_bot on VPS (/home/docker/download_bot)
+# Docker Compose stack for download_bot on VPS (/home/aleksey/download_bot)
 # Completely isolated from /home/docker/balans_v2 and /home/docker/balans_bot.
 
 services:
