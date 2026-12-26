@@ -24,7 +24,7 @@ Telegram-бот: `@chernokiv27_bot` (только ЛС, закрыт белым 
 - **VPS (`ssh vps`, хост `ak1976.duckdns.org`, Хельсинки):**
   - Ресурсы: 1 vCPU (AMD Ryzen 9 3900), 961 МБ RAM + 512 МБ swap, ~3.4 ГБ свободного диска.
   - Каталог бота: **`/home/aleksey/download_bot`** (работает без `sudo`, пользователь `aleksey` в группе `docker`).
-  - Контейнер: `bdownload_bot` (`mem_limit: 384m`, `cpus: "0.75"`).
+  - Контейнер: `bdownload_bot` (`mem_limit: 512m`, `cpus: "0.75"`).
   - Соседние проекты `/home/docker/balans_v2` (`balans_prod`, `balans_caddy`) и `/home/docker/balans_bot` **не трогать**.
   - Образ собирается **только в GitHub Actions**, на VPS выполняется `git pull --ff-only && docker compose pull && docker compose up -d`.
 

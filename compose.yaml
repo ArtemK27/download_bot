@@ -6,7 +6,7 @@ services:
     image: ${BDOWNLOAD_IMAGE:-ghcr.io/artemk27/download_bot:latest}
     container_name: bdownload_bot
     restart: unless-stopped
-    mem_limit: 384m
+    mem_limit: 512m
     cpus: "0.75"
     env_file:
       - .env

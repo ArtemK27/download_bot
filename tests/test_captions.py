@@ -2,22 +2,27 @@
 
 from __future__ import annotations
 
-from bot.captions import build_carousel_caption, build_video_caption, extract_caption_text
+from bot.captions import (
+    build_carousel_caption,
+    build_video_caption,
+    extract_caption_text,
+    format_video_meta_line,
+)
 from bot.config import MIB
 from bot.parser import TimeRange
 
 
-def test_tiktok_prefers_description() -> None:
+def test_tiktok_prefers_description_and_keeps_hashtags() -> None:
     text = extract_caption_text(
         title="Short title",
-        description="Полная шутка из описания ТикТока #мем",
+        description="Полная шутка из описания ТикТока #мем #прикол #юмор #рек",
         url="https://www.tiktok.com/@u/video/123",
     )
-    assert text == "Полная шутка из описания ТикТока #мем"
+    assert text == "Полная шутка из описания ТикТока #мем #прикол #юмор #рек"
 
 
-def test_youtube_title_plus_short_snippet_skips_links() -> None:
-    desc = "https://sponsor.example.com\nСмешная подводка к видео\n#a #b #c #d #e"
+def test_youtube_keeps_title_description_and_hashtags() -> None:
+    desc = "Смешная подводка к видео\n#a #b #c #d #e"
     text = extract_caption_text(
         title="Название ролика",
         description=desc,
@@ -25,35 +30,37 @@ def test_youtube_title_plus_short_snippet_skips_links() -> None:
     )
     assert "Название ролика" in text
     assert "Смешная подводка к видео" in text
-    assert "sponsor.example.com" not in text
-    assert "#a #b" not in text
+    assert "#a #b #c #d #e" in text
 
 
-def test_video_caption_includes_quality_badge_and_escapes_html() -> None:
+def test_video_caption_has_only_description_without_size_badge() -> None:
     cap = build_video_caption(
         title="A < B & C > D",
         description=None,
         url="https://youtu.be/abc",
-        chosen_height=720,
-        size_bytes=int(6.4 * MIB),
-        trim=TimeRange(3.0, 10.0),
     )
-    assert "A &lt; B &amp; C &gt; D" in cap
-    assert "📹 <b>720p</b> · 6.4 МБ · ✂️ 0:03-0:10" in cap
+    assert cap == "A &lt; B &amp; C &gt; D"
+    assert build_video_caption(None, None, "https://youtu.be/abc") is None
+
+
+def test_format_video_meta_line() -> None:
+    assert format_video_meta_line(720, int(6.4 * MIB)) == "📹 <b>720p</b> · 6.4 МБ"
+    assert (
+        format_video_meta_line(720, int(6.4 * MIB), TimeRange(3.0, 10.0))
+        == "📹 <b>720p</b> · 6.4 МБ · ✂️ 0:03-0:10"
+    )
 
 
 def test_video_caption_truncates_safely_within_telegram_limit() -> None:
-    huge = ("Очень длинное описание <прикола> & текст " * 80).strip()
+    huge = ("Очень длинное описание <прикола> & текст #мем " * 80).strip()
     cap = build_video_caption(
         title=None,
         description=huge,
         url="https://www.instagram.com/reel/abc/",
-        chosen_height=480,
-        size_bytes=int(12.3 * MIB),
     )
+    assert cap is not None
     assert len(cap) <= 1024
-    assert cap.endswith("📹 <b>480p</b> · 12.3 МБ")
-    assert "…" in cap
+    assert cap.endswith("…")
 
 
 def test_carousel_caption_none_when_empty() -> None:

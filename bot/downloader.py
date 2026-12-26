@@ -358,6 +358,8 @@ class Downloader:
             "--no-warnings",
             "--js-runtimes",
             "deno",
+            "--extractor-args",
+            "youtube:skip=hls,translated_subs",
             "--cache-dir",
             str(self._cache_dir),
         ]

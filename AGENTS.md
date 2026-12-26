@@ -6,7 +6,7 @@
 - Персональный Telegram-бот для быстрого скачивания видео, аудио (MP3) и фотокаруселей (YouTube, Shorts, TikTok, Instagram Reels/Posts, X, Reddit и др.).
 - Целевой VPS (`ak1976.duckdns.org`, SSH alias `vps`): **1 vCPU (AMD Ryzen 9 3900), 1 ГБ RAM (+ 512 МБ swap), ~3.4–4 ГБ свободного диска**.
 - **Не собирать Docker-образ на VPS.** Сборка и тесты идут в GitHub Actions → `ghcr.io/artemk27/download_bot:latest`. На VPS выполняется только `docker compose pull && docker compose up -d`.
-- **Изоляция:** бот живёт в `/home/aleksey/download_bot` с лимитами `mem_limit: 384m` и `cpus: "0.75"`. Существующие `/home/docker/balans_v2` и `/home/docker/balans_bot` не трогать.
+- **Изоляция:** бот живёт в `/home/aleksey/download_bot` с лимитами `mem_limit: 512m` и `cpus: "0.75"`. Существующие `/home/docker/balans_v2` и `/home/docker/balans_bot` не трогать.
 - **Никакого `tmpfs` в `compose.yaml`** — при 1 ГБ RAM временные файлы должны лежать на диске и удаляться сразу в `finally` (`JobQueue.job_workdir`).
 - **Нулевое кэширование видео:** медиафайлы на диске не хранятся; SQLite (`data/bot.db`, WAL) держит белый список пользователей, заявки на доступ, настройки (`/report` `file_id`) и короткие `link_tokens` (TTL 24 ч). Для ускорения `yt-dlp` использует `--cache-dir /app/data/ytdlp_cache` (только JS-скрипты плеера), in-memory кэш метаданных на 5 мин и `--load-info-json` внутри задания.
 
@@ -17,7 +17,7 @@
 - Предпочтение отдаётся нативному H.264 (`avc1`) + AAC (`mp4a`) с быстрым ремуксом (`-c copy -movflags +faststart`) или пережатием только аудио (`-c:v copy -c:a aac`). Любое перекодирование идёт строго в один поток (`-threads 1 -filter_threads 1` до `-i` и `-threads:v 1 -threads:a 1` после `-i`), с жёсткой проверкой финального размера.
 - Подпроцессы (`yt-dlp`, `gallery-dl`, `ffmpeg`) на Linux запускаются с `start_new_session=True` и завершаются через `os.killpg` при таймауте и отмене.
 - Альбомы Telegram отправляются группами до 10 элементов; одиночный остаток (например, 11-й файл) отправляется отдельно через `send_photo`/`send_video`.
-- В Docker-образе обязательны `ffmpeg`, `deno` (JS runtime для YouTube EJS в `yt-dlp[default]`) и `gallery-dl` (фотокарусели Instagram и слайдшоу TikTok).
+- В Docker-образе обязательны `ffmpeg`, `deno` (JS runtime для YouTube EJS в `yt-dlp[default]`) и `gallery-dl` (фотокарусели Instagram и слайдшоу TikTok). Для YouTube используется `--extractor-args "youtube:skip=hls,translated_subs"`.
 
 ## 3. Безопасность и стиль
 - Бот работает **только в личных сообщениях** и закрыт белым списком (`OWNER_USER_ID` + SQLite `allowed_users`).

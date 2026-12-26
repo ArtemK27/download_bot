@@ -41,33 +41,6 @@ def _clean_text(raw: str | None) -> str:
     return MULTI_NEWLINE_RE.sub("\n\n", cleaned)
 
 
-def _youtube_description_snippet(title: str, description: str, max_chars: int = 220) -> str:
-    """Keep only a concise meaningful prefix of a YouTube description, skipping link walls."""
-    kept: list[str] = []
-    total = 0
-    low_title = title.lower().strip()
-    for raw_line in description.split("\n"):
-        line = raw_line.strip()
-        if not line:
-            continue
-        if line.lower() == low_title:
-            continue
-        if line.startswith(("http://", "https://", "www.")):
-            if kept:
-                break
-            continue
-        if len(line) > 0 and line.count("#") >= 4:
-            break
-        kept.append(line)
-        total += len(line) + 1
-        if len(kept) >= 3 or total >= max_chars:
-            break
-    snippet = "\n".join(kept).strip()
-    if len(snippet) > max_chars:
-        snippet = snippet[: max_chars - 1].rstrip(" ,;:-") + "…"
-    return snippet
-
-
 def extract_caption_text(title: str | None, description: str | None, url: str) -> str:
     clean_title = _clean_text(title)
     clean_desc = _clean_text(description)
@@ -76,10 +49,9 @@ def extract_caption_text(title: str | None, description: str | None, url: str) -
         return clean_desc or clean_title
 
     if clean_title and clean_desc:
-        snippet = _youtube_description_snippet(clean_title, clean_desc)
-        if snippet:
-            return f"{clean_title}\n{snippet}"
-        return clean_title
+        if clean_desc.lower() == clean_title.lower():
+            return clean_title
+        return f"{clean_title}\n\n{clean_desc}"
     return clean_title or clean_desc
 
 
@@ -90,7 +62,6 @@ def _truncate_html_safe(plain_text: str, max_html_len: int) -> str:
     if len(escaped) <= max_html_len:
         return escaped
 
-    # Binary search / trim on plain text so escaped result fits max_html_len with ellipsis
     budget = max_html_len - 1
     lo, hi = 0, len(plain_text)
     while lo < hi:
@@ -107,28 +78,29 @@ def _truncate_html_safe(plain_text: str, max_html_len: int) -> str:
     return f"{html.escape(trimmed)}…" if trimmed else ""
 
 
-def build_video_caption(
-    title: str | None,
-    description: str | None,
-    url: str,
+def format_video_meta_line(
     chosen_height: int,
     size_bytes: int,
     trim: TimeRange | None = None,
 ) -> str:
     size_mb = size_bytes / MIB
-    footer = f"📹 <b>{chosen_height}p</b> · {size_mb:.1f} МБ"
+    line = f"📹 <b>{chosen_height}p</b> · {size_mb:.1f} МБ"
     if trim is not None:
-        footer = f"{footer} · ✂️ {trim.format_label()}"
+        line = f"{line} · ✂️ {trim.format_label()}"
+    return line
 
+
+def build_video_caption(
+    title: str | None,
+    description: str | None,
+    url: str,
+) -> str | None:
+    """Build Telegram HTML caption containing only video description/title/hashtags."""
     body_plain = extract_caption_text(title, description, url)
     if not body_plain:
-        return footer
-
-    max_body_len = TELEGRAM_CAPTION_LIMIT - len(footer) - 2
-    body_html = _truncate_html_safe(body_plain, max_body_len)
-    if not body_html:
-        return footer
-    return f"{body_html}\n\n{footer}"
+        return None
+    body_html = _truncate_html_safe(body_plain, TELEGRAM_CAPTION_LIMIT)
+    return body_html or None
 
 
 def build_carousel_caption(

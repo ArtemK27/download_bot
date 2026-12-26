@@ -62,7 +62,7 @@ PrivateAccessMiddleware (bot/access.py)
 | `bot/db.py` | Асинхронный слой SQLite (WAL, `busy_timeout=5000`, `asyncio.Lock` на запись). | `BotDatabase`, `AllowedUser`, `LinkToken` |
 | `bot/parser.py` | Чистый парсер сообщений пользователя: извлечение URL, таймкодов (`3-10`, `1:05-1:20`), качества (`360`–`1080`) и флагов `mp3`/`audio`/`аудио`. Без сети. | `ParsedRequest`, `TimeRange`, `parse_user_message()` |
 | `bot/quality.py` | Чистый движок выбора формата и альтернативных кнопок по длительности, кодекам и размеру. Без сети. | `RawFormat`, `QualityCandidate`, `select_quality()`, `build_tier_candidates()` |
-| `bot/captions.py` | Извлечение описания/названия (TikTok/IG/Shorts/YouTube), экранирование HTML, обрезка под лимит 1024 символа и плашка `📹 720p · 6.4 МБ`. | `extract_caption_text()`, `build_video_caption()`, `build_carousel_caption()` |
+| `bot/captions.py` | Извлечение описания/названия/хэштегов (TikTok/IG/Shorts/YouTube), экранирование HTML, обрезка под лимит 1024 символа и отдельная строка качества/веса `📹 720p · 6.4 МБ` для сообщения над видео. | `extract_caption_text()`, `build_video_caption()`, `format_video_meta_line()`, `build_carousel_caption()` |
 | `bot/cookies.py` | Подбор файла cookies по домену (`youtube.txt`, `instagram.txt`, `tiktok.txt`, `twitter.txt`, `default.txt`). | `CookieStore` |
 | `bot/queue.py` | Ограничитель конкурентности (`asyncio.Semaphore`), подсчёт очереди и контекстный менеджер временного каталога с гарантированным удалением. | `JobQueue` |
 | `bot/media_tools.py` | Обёртки над `ffmpeg`, `ffprobe` и `Pillow`: метаданные с учётом `rotation`, быстрый remux, audio-only transcode, однопоточное сжатие `libx264`, превью ≤ 200 КБ, нормализация фото. | `MediaMeta`, `probe_media()`, `ensure_telegram_mp4()`, `make_thumbnail()`, `normalize_photo_for_telegram()`, `extract_audio_mp3()` |
@@ -87,7 +87,7 @@ PrivateAccessMiddleware (bot/access.py)
 | Файл | Назначение |
 |---|---|
 | `Dockerfile` | Multi-stage образ `python:3.13-slim`: `ffmpeg`, бинарник `deno` (`denoland/deno:bin`), `yt-dlp[default]`, `gallery-dl`, `Pillow`, `HEALTHCHECK` по `/tmp/bot_heartbeat`. |
-| `compose.yaml` | Прод-стек для VPS (`/home/aleksey/download_bot`): образ из GHCR, `mem_limit: 384m`, `cpus: "0.75"`, тома `./data` и `./cookies:ro`, ротация логов `5m × 3`. |
+| `compose.yaml` | Прод-стек для VPS (`/home/aleksey/download_bot`): образ из GHCR, `mem_limit: 512m`, `cpus: "0.75"`, тома `./data` и `./cookies:ro`, ротация логов `5m × 3`. |
 | `.github/workflows/build.yml` | CI/CD: `ruff` + `pytest` → сборка и публикация `ghcr.io/artemk27/download_bot:latest` (на `push`, `workflow_dispatch` и по понедельникам в `04:00 UTC` для обновления `yt-dlp`). |
 | `pyproject.toml` | Зависимости Python 3.13, настройки `pytest` (`asyncio_mode = "auto"`) и `ruff` (`line-length = 100`). |
 | `.env.example` | Шаблон всех переменных окружения с дефолтными лимитами. |
@@ -115,7 +115,7 @@ PrivateAccessMiddleware (bot/access.py)
 2. **Ограничение потоков `ffmpeg`:** на 1 vCPU и 384 МБ RAM `-threads 1` перед `-i` ограничивает только декодер. Для `libx264` и `aac` обязательно передавать `-filter_threads 1` до `-i` и `-threads:v 1 -threads:a 1` после `-i` (а для `--download-sections` — `--downloader-args "ffmpeg_o:-threads 1"`).
 3. **Завершение дочерних процессов:** `yt-dlp` порождает дочерние `ffmpeg` и `deno`. На Linux процессы запускаются с `start_new_session=True` и убиваются группой (`os.killpg`) и по таймауту, и при `asyncio.CancelledError`.
 4. **Никакого `tmpfs`:** на VPS 961 МБ RAM; временные загрузки живут на диске (`/tmp/bdownload_jobs/job_*`) и удаляются в `finally`.
-5. **YouTube EJS и скорость:** в образе обязательны `deno` + `yt-dlp[default]`. Для исключения двойного прогона Deno первый probe сохраняется в `workdir/info.json` и скачивание идёт через `--load-info-json`; JS-скрипты плеера кэшируются в `/app/data/ytdlp_cache`.
+5. **YouTube EJS и скорость:** в образе обязательны `deno` + `yt-dlp[default]`. Для исключения двойного прогона Deno первый probe сохраняется в `workdir/info.json` и скачивание идёт через `--load-info-json`; JS-скрипты плеера кэшируются в `/app/data/ytdlp_cache`, а `--extractor-args "youtube:skip=hls,translated_subs"` убирает лишнюю загрузку `.m3u8` и автосубтитров. Лимит `mem_limit: 512m` предотвращает сброс кучи V8 (Deno) в swap.
 6. **Вертикальное видео (9:16):** каноническое разрешение в `quality.py` считается через `min(width, height)` (`720×1280` = 720p), а `ffprobe` в `media_tools.py` учитывает `tags.rotate` и `side_data_list.rotation`, меняя местами `width`/`height` при повороте на 90°/270°.
 7. **Telegram MediaGroup:** `send_media_group` принимает строго от 2 до 10 элементов. Если в карусели 11 файлов (`10 + 1`), одиночный остаток отправляется через `send_photo`/`send_video`.
 8. **Жёсткие лимиты размера:** Telegram Bot API ограничивает загрузку 50 МБ; политика бота ограничивает авторежим 10 МБ для 720p / 30 МБ максимум и 25 МБ для ручного 1080p (≤ 30 с). Проверка размера выполняется строго после любого пути `ffmpeg`.

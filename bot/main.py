@@ -73,7 +73,8 @@ async def run() -> None:
     try:
         await bot.set_my_commands(
             [
-                BotCommand(command="start", description="Справка"),
+                BotCommand(command="start", description="Начать"),
+                BotCommand(command="help", description="Как пользоваться"),
                 BotCommand(command="report", description="Отправить жалобу"),
             ]
         )

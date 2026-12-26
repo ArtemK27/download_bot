@@ -19,7 +19,7 @@ from aiogram.types import (
     Message,
 )
 
-from bot.captions import build_carousel_caption, build_video_caption
+from bot.captions import build_carousel_caption, build_video_caption, format_video_meta_line
 from bot.config import MIB, Settings
 from bot.db import BotDatabase
 from bot.downloader import (
@@ -36,27 +36,38 @@ from bot.queue import JobQueue
 
 logger = logging.getLogger(__name__)
 
-REPORT_CAPTION = "Спасибо, нам очень важно ваше мнение! Вот ответ от нашего представителя:"
+REPORT_CAPTION = "Спасибо, ваши слова важны для нас! Вот ответ от представителя:"
 
 HELP_TEXT = (
-    "Скинь ссылку на видео, Shorts, Reels, TikTok или фотокарусель — я сразу скачаю и пришлю "
-    "вместе с описанием.\n\n"
-    "Как выбирается качество:\n"
-    "• По умолчанию: 720p (если до 10 МБ), иначе 480p (до 30 МБ)\n"
-    "• 1080p: по кнопке под видео или припиской 1080 (для роликов до 30 сек и 25 МБ)\n"
-    "• Лимит: до 5 минут (для нарезки — до 2 минут даже из длинного видео)\n\n"
-    "Модификаторы рядом со ссылкой (можно сочетать):\n"
-    "• <code>ссылка 3-10</code> или <code>ссылка 1:05-1:20</code> — вырезать фрагмент\n"
-    "• <code>ссылка 720</code> / <code>480</code> / <code>1080</code> — конкретное качество\n"
-    "• <code>ссылка mp3</code> — только аудио\n\n"
-    "Кнопки под видео позволяют перекачать ролик в другом качестве или вытащить MP3.\n"
-    "Команда /report — отправить жалобу представителю."
+    "<b>Как пользоваться</b>\n"
+    "Просто пришли ссылку — YouTube, Shorts, TikTok, Instagram Reels/посты, X, Reddit и др.\n"
+    "Бот сам скачает видео (или фотоальбом) и приложит описание из поста.\n\n"
+    "<b>Что можно дописать к ссылке</b>\n"
+    "• ✂️ <b>Вырезать фрагмент</b> (до 2 мин, работает даже для часовых видео):\n"
+    "  <code>ссылка 3-10</code> или <code>ссылка 1:05-1:20</code>\n"
+    "• 🎬 <b>Выбрать качество вручную:</b>\n"
+    "  <code>ссылка 480</code> / <code>ссылка 720</code> / <code>ссылка 1080</code>\n"
+    "• 🎵 <b>Скачать только звук (MP3):</b>\n"
+    "  <code>ссылка mp3</code> или <code>ссылка аудио</code>\n"
+    "• Модификаторы можно сочетать: <code>ссылка 0:15-0:45 mp3</code>\n\n"
+    "<b>Качество и кнопки</b>\n"
+    "• По умолчанию: <b>720p</b> (если ≤ 10 МБ), иначе <b>480p</b> (до 30 МБ). "
+    "Лимит длины целого видео — 5 мин.\n"
+    "• <b>1080p</b> доступно по кнопке или припиской <code>1080</code> "
+    "(для коротких роликов до 30 сек и 25 МБ).\n"
+    "• Над видео бот пишет качество и вес, а в подписи — только оригинальное описание.\n"
+    "• Кнопки под видео (<code>⬆️</code> лучше, <code>⬇️</code> легче, "
+    "<code>🎵 Только MP3</code>) позволяют перекачать ролик; "
+    "при пересылке другу Telegram скрывает их сам.\n\n"
+    "<b>Команды</b>\n"
+    "• /help — эта памятка\n"
+    "• /report — отправить жалобу представителю"
 )
 
 
-async def _safe_edit(message: Message, text: str) -> None:
+async def _safe_edit(message: Message, text: str, parse_mode: str | None = None) -> None:
     try:
-        await message.edit_text(text)
+        await message.edit_text(text, parse_mode=parse_mode)
     except TelegramBadRequest:
         pass
     except Exception as exc:
@@ -122,6 +133,7 @@ def build_download_router(
                         chat_id=message.chat.id,
                         video=cached_id,
                         caption=REPORT_CAPTION,
+                        reply_to_message_id=message.message_id,
                     )
                     return
                 except Exception:
@@ -131,6 +143,7 @@ def build_download_router(
                 video=FSInputFile(report_file),
                 caption=REPORT_CAPTION,
                 supports_streaming=True,
+                reply_to_message_id=message.message_id,
             )
             if sent.video is not None:
                 await db.set_setting("report_file_id", sent.video.file_id)
@@ -143,18 +156,19 @@ def build_download_router(
                 chat_id=message.chat.id,
                 video=saved_id,
                 caption=REPORT_CAPTION,
+                reply_to_message_id=message.message_id,
             )
             return
 
         if user_id == settings.owner_user_id:
-            await message.answer(
+            await message.reply(
                 "Видео для /report ещё не задано.\n"
                 "Отправь мне видео с подписью /setreport (или ответь /setreport на видео), "
                 "либо положи файл data/report_video.mp4 на сервер."
             )
         else:
-            await message.answer(
-                "Спасибо, нам очень важно ваше мнение! Представитель временно отошёл."
+            await message.reply(
+                "Спасибо, ваши слова важны для нас! Представитель временно отошёл."
             )
 
     async def _send_single_carousel_item(
@@ -191,7 +205,7 @@ def build_download_router(
         request: ParsedRequest,
         result: VideoResult | AudioResult | CarouselResult,
         status_msg: Message,
-    ) -> None:
+    ) -> bool:
         await _safe_edit(status_msg, "⬆️ Отправляю...")
         t_up = time.perf_counter()
 
@@ -208,9 +222,6 @@ def build_download_router(
                 title=result.title,
                 description=result.description,
                 url=result.resolved_url or request.url,
-                chosen_height=result.chosen_height,
-                size_bytes=result.meta.size_bytes,
-                trim=request.trim,
             )
             await bot.send_video(
                 chat_id=chat_id,
@@ -220,14 +231,20 @@ def build_download_router(
                 duration=int(round(result.meta.duration)) or None,
                 thumbnail=thumb,
                 caption=caption,
-                parse_mode="HTML",
+                parse_mode="HTML" if caption else None,
                 supports_streaming=True,
                 reply_markup=kb,
             )
+            meta_line = format_video_meta_line(
+                result.chosen_height,
+                result.meta.size_bytes,
+                request.trim,
+            )
+            await _safe_edit(status_msg, meta_line, parse_mode="HTML")
             logger.info(
                 "telegram_upload_ms=%d kind=video", int((time.perf_counter() - t_up) * 1000)
             )
-            return
+            return True
 
         if isinstance(result, AudioResult):
             await bot.send_audio(
@@ -240,7 +257,7 @@ def build_download_router(
             logger.info(
                 "telegram_upload_ms=%d kind=audio", int((time.perf_counter() - t_up) * 1000)
             )
-            return
+            return False
 
         # CarouselResult: send in chunks of 10; any 1-item chunk uses send_photo/send_video
         caption = build_carousel_caption(
@@ -291,6 +308,7 @@ def build_download_router(
                 title=result.title or "Звук из слайдшоу",
             )
         logger.info("telegram_upload_ms=%d kind=carousel", int((time.perf_counter() - t_up) * 1000))
+        return False
 
     async def _process_download(
         bot: Bot,
@@ -307,11 +325,15 @@ def build_download_router(
             await _safe_edit(status_msg, text)
 
         try:
+            keep_status = False
             async with queue.acquire(on_queued=on_queued):
                 with queue.job_workdir() as workdir:
                     result = await downloader.download(request, workdir, on_status=on_status)
-                    await _send_result(bot, chat_id, user_id, request, result, status_msg)
-            await _safe_delete(status_msg)
+                    keep_status = await _send_result(
+                        bot, chat_id, user_id, request, result, status_msg
+                    )
+            if not keep_status:
+                await _safe_delete(status_msg)
         except DownloadError as exc:
             text = f"❌ {exc.message}"
             if exc.owner_hint and user_id == settings.owner_user_id:
