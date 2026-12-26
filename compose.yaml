@@ -1,0 +1,20 @@
+# Docker Compose stack for bdownload_bot on VPS (/home/docker/bdownload_bot)
+# Completely isolated from /home/docker/balans_v2 and /home/docker/balans_bot.
+
+services:
+  bdownload-bot:
+    image: ${BDOWNLOAD_IMAGE:-ghcr.io/artemk27/bdownload_bot:latest}
+    container_name: bdownload_bot
+    restart: unless-stopped
+    mem_limit: 384m
+    cpus: "0.75"
+    env_file:
+      - .env
+    volumes:
+      - ./data:/app/data
+      - ./cookies:/app/cookies:ro
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
